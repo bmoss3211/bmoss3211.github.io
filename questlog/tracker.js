@@ -14,9 +14,13 @@ const samples = [
 ].map(([company,position,location,track,status],i)=>({id:'example-'+i,company,position,location,track:tracks[track],status:stages[status],availability:'Unknown'}));
 const key='questlog.portfolio.v1';
 const $=id=>document.getElementById(id);
-let data;
-try {data=JSON.parse(localStorage.getItem(key))??samples}
-catch {data=samples;$('notice').textContent='Browser storage could not be read.'}
+let data=[];
+let vault={};
+let revision=0;
+let privateStore;
+let busy=false;
+let sessionTimer;
+const hasPrivateConfig=Boolean(questlogPrivateConfig.url || questlogPrivateConfig.publishableKey);
 const selected=new Set();
 let editing;
 const dialog=document.querySelector('dialog');
@@ -47,8 +51,6 @@ function table(head,lines) {
     }
   }
 }
-let vault={};
-try { vault=JSON.parse(localStorage.getItem(key+'.vault'))||{} } catch {}
 function showVault(){
   $('versions').replaceChildren();
   $('reuse').replaceChildren(new Option('Choose a version',''));
@@ -58,13 +60,13 @@ function showVault(){
     $('reuse').add(new Option(version,version));
   }
 }
-$('vault').onsubmit=e=>{
+$('vault').onsubmit=async e=>{
   e.preventDefault();
   const version=e.target.elements.version.value.trim(), notes=e.target.elements.snippet.value.trim();
-  if(!version||!notes)return;
+  if(!version||!notes||busy)return;
   const next={...vault,[version]:notes};
-  try {localStorage.setItem(key+'.vault',JSON.stringify(next));vault=next;showVault();e.target.reset();$('notice').textContent='Résumé version saved.'}
-  catch {$('notice').textContent='Could not save the résumé version in this browser.'}
+  try {await saveBoard(data,next,'vault');e.target.reset();$('notice').textContent='Résumé version saved.'}
+  catch (err) {showSaveError(err,$('notice'));}
 };
 $('reuse').onchange=e=>{
   const version=e.target.value;
@@ -114,6 +116,7 @@ function render(){
   }
 }
 function edit(role={}){
+  if (busy || $('pipeline').hidden) return;
   editing=role.id;$('error').textContent='';$('fields').replaceChildren();
   for(const [k,title] of Object.entries(fields)){
     const l=node('label',title,$('fields'));
@@ -132,19 +135,189 @@ function normalizedLink(link){
   u.searchParams.sort();return u.href.replace(/\/$/,'');
 }
 const identity=r=>[r.company,r.position,r.location].map(v=>(v||'').trim().toLowerCase().replace(/\s+/g,' ')).join('|');
-form.onsubmit=e=>{
+form.onsubmit=async e=>{
   e.preventDefault();
+  if (busy) return;
   const role=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]));
   if(!role.company||!role.position){$('error').textContent='Enter a company and position.';return}
   try{
     const link=normalizedLink(role.link);
-    if(data.some(r=>r.id!==editing&&(identity(r)===identity(role)||(link&&normalizedLink(r.link)===link))))throw Error('This listing is already on your board.');
+    if(data.some(r=>{
+      if (r.id===editing) return false;
+      let priorLink='';
+      try { priorLink=normalizedLink(r.link); } catch {}
+      return link && priorLink ? priorLink===link : identity(r)===identity(role);
+    })) throw Error('This listing is already on your board.');
     role.id=editing||crypto.randomUUID();
     const next=[role,...data.filter(r=>r.id!==role.id)];
-    localStorage.setItem(key,JSON.stringify(next));data=next;dialog.close();render();$('notice').textContent='Role saved.';
-  }catch(e){$('error').textContent=e.message}
+    await saveBoard(next,vault,'roles');dialog.close();$('notice').textContent='Role saved.';
+  }catch(err){showSaveError(err,$('error'));}
 };
 $('search').oninput=()=>{selected.clear();render()};
 $('add').onclick=()=>edit();$('cancel').onclick=()=>dialog.close();
 for(const id of ['view','focus','hide','stage'])$(id).onchange=()=>{selected.clear();render()};
-render();
+
+function readLocalBoard() {
+  let ok=true, roles=[], snippets={};
+  try { roles=JSON.parse(localStorage.getItem(key)) ?? samples; }
+  catch { ok=false; }
+  try { snippets=JSON.parse(localStorage.getItem(key+'.vault')) ?? {}; }
+  catch { ok=false; }
+  return {roles: cleanRoles(roles), vault: cleanVault(snippets), ok};
+}
+function cleanRoles(roles) {
+  if (!Array.isArray(roles)) return [];
+  return roles.filter(role => role && typeof role.id==='string' && role.id &&
+    typeof role.company==='string' && role.company && typeof role.position==='string' &&
+    role.position && stages.includes(role.status)).map(role=>({
+      id:role.id,
+      ...Object.fromEntries(Object.keys(fields).filter(field=>typeof role[field]==='string')
+        .map(field=>[field,role[field]]))
+    }));
+}
+function cleanVault(snippets) {
+  if (!snippets || typeof snippets!=='object' || Array.isArray(snippets)) return {};
+  return Object.fromEntries(Object.entries(snippets).filter(([,notes])=>typeof notes==='string'));
+}
+function setBusy(next) {
+  busy=next;
+  for (const button of document.querySelectorAll('#account button, #pipeline button, dialog button')) {
+    button.disabled=busy;
+  }
+}
+function updateImportButton() {
+  const local=readLocalBoard();
+  const importedIds=new Set(data.map(role=>role.id));
+  $('import-local').hidden=!local.roles.some(role=>!role.id.startsWith('example-') && !importedIds.has(role.id)) &&
+    !Object.keys(local.vault).some(version=>!Object.hasOwn(vault,version));
+}
+function showBoard(next) {
+  revision=next.revision;
+  data=cleanRoles(next.roles);
+  vault=cleanVault(next.vault);
+  selected.clear();render();showVault();
+  if (hasPrivateConfig) updateImportButton();
+}
+function lockBoard(message='') {
+  clearTimeout(sessionTimer);
+  privateStore?.clear();
+  if (dialog.open) dialog.close();
+  form.reset();
+  $('fields').replaceChildren();
+  $('error').textContent='';
+  $('vault').reset();
+  $('search').value='';
+  $('notice').textContent='';
+  data=[];vault={};revision=0;selected.clear();
+  $('output').replaceChildren();
+  $('counts').textContent='';
+  showVault();
+  $('pipeline').hidden=true;
+  $('account-actions').hidden=true;
+  $('signin').hidden=false;
+  $('signin').reset();
+  $('account-notice').textContent=message;
+}
+function showSaveError(error, target) {
+  if (privateStore && error.status===401) {
+    lockBoard('Your session expired. Please sign in again.');
+  } else {
+    target.textContent=error.message || 'Could not save your changes.';
+  }
+}
+async function saveBoard(roles,snippets,localKind) {
+  if (hasPrivateConfig) {
+    setBusy(true);
+    try {
+      const next=await privateStore.write(revision,roles,snippets);
+      if (privateStore.active()) showBoard(next);
+    } finally {
+      setBusy(false);
+    }
+  } else {
+    try {
+      if (localKind==='roles') localStorage.setItem(key,JSON.stringify(roles));
+      else localStorage.setItem(key+'.vault',JSON.stringify(snippets));
+      showBoard({revision:0,roles,vault:snippets});
+    } catch {
+      throw new Error('Could not save your changes in this browser.');
+    }
+  }
+}
+if (!hasPrivateConfig) {
+  const local=readLocalBoard();
+  showBoard({revision:0,...local});
+  $('pipeline').hidden=false;
+  if (!local.ok) $('notice').textContent='Some browser storage could not be read.';
+} else {
+  $('account').hidden=false;
+  $('pipeline-help').textContent='Changes are saved to your private board and available after signing in on another device.';
+  try { privateStore=questlogPrivateStore.open(questlogPrivateConfig); }
+  catch (err) {
+    $('signin').hidden=true;
+    $('account-notice').textContent=err.message;
+  }
+  window.addEventListener('pagehide',()=>lockBoard());
+  $('signin').onsubmit=async event=>{
+    event.preventDefault();
+    if (busy || !privateStore) return;
+    const inputs=event.currentTarget.elements;
+    const email=inputs.email.value.trim(),password=inputs.password.value;
+    inputs.password.value='';
+    $('account-notice').textContent='Signing in…';
+    setBusy(true);
+    try {
+      const board=await privateStore.signIn(email,password);
+      $('signin').hidden=true;
+      $('account-actions').hidden=false;
+      $('pipeline').hidden=false;
+      $('account-notice').textContent='Signed in. Your private jobs are synced.';
+      showBoard(board);
+      sessionTimer=setTimeout(()=>lockBoard('Your session expired. Please sign in again.'),
+        Math.max(0,privateStore.expiresAt()-Date.now()));
+    } catch (error) {
+      lockBoard(error.status===400||error.status===401 ? 'Could not sign in. Check your credentials.' : error.message);
+    } finally { setBusy(false); }
+  };
+  $('signout').onclick=async()=>{
+    if (busy) return;
+    setBusy(true);
+    const remoteSignout=privateStore.signOut();
+    lockBoard('Signed out.');
+    try { await remoteSignout; }
+    catch { $('account-notice').textContent='Signed out here. The server could not confirm sign-out.'; }
+    finally { setBusy(false); }
+  };
+  $('refresh-private').onclick=async()=>{
+    if (busy) return;
+    setBusy(true);
+    try {
+      const board=await privateStore.read();
+      if (privateStore.active()) {
+        showBoard(board);
+        $('account-notice').textContent='Board refreshed from cloud.';
+      }
+    } catch (err) { showSaveError(err,$('account-notice')); }
+    finally { setBusy(false); }
+  };
+  $('import-local').onclick=async()=>{
+    if (busy) return;
+    const local=readLocalBoard();
+    const ids=new Set(data.map(role=>role.id));
+    const additions=local.roles.filter(role=>{
+      if (role.id.startsWith('example-') || ids.has(role.id)) return false;
+      ids.add(role.id);
+      return true;
+    });
+    const newSnippets=Object.entries(local.vault).filter(([name])=>!Object.hasOwn(vault,name));
+    if (!additions.length && !newSnippets.length) return;
+    const message='Copy '+additions.length+' job records and '+newSnippets.length+
+      ' résumé notes from this browser into your private cloud board? Existing cloud records and browser data are kept.';
+    if (!window.confirm(message)) return;
+    try {
+      await saveBoard([...data,...additions],{...vault,...Object.fromEntries(newSnippets)});
+      if (privateStore.active()) $('account-notice').textContent=
+        'Imported '+additions.length+' job records and '+newSnippets.length+' résumé notes.';
+    } catch (err) { showSaveError(err,$('account-notice')); }
+  };
+}
