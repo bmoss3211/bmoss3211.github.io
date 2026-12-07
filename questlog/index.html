@@ -1,11 +1,16 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Questlog · Job tracker</title><link rel="stylesheet" href="./style.css"><script src="./tracker.js" defer></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'"><title>Questlog · Job tracker</title><link rel="stylesheet" href="./style.css"><script src="./private-config.js" defer></script><script src="./private-store.js" defer></script><script src="./tracker.js" defer></script></head>
 <body><main><header><a href="../#/other-projects">← Brandon Moss · Portfolio</a><a href="https://github.com/bmoss3211/bmoss3211.github.io/tree/main/questlog">Source code ↗</a></header>
 <section class="hero"><div class="pixel" aria-hidden="true">▦</div><h1>Questlog</h1><p>A job tracker for game developers</p></section>
-<div class="heading"><div><h2>Application pipeline</h2><p>Explore fictional roles or add your own. Changes are saved in this browser.</p></div><button id="add">+ Add role</button></div>
+<section id="account" hidden>
+<h2>Private Questlog</h2>
+<form id="signin"><label>Email <input type="email" name="email" autocomplete="username" required></label> <label>Password <input type="password" name="password" autocomplete="current-password" required></label> <button>Sign in</button></form>
+<div id="account-actions" hidden><button type="button" id="refresh-private">Refresh from cloud</button> <button type="button" id="import-local" hidden>Import this browser’s jobs and notes</button> <button type="button" id="signout">Sign out</button></div>
+<p role="status" id="account-notice"></p></section>
+<section id="pipeline" hidden><div class="heading"><div><h2>Application pipeline</h2><p id="pipeline-help">Explore fictional roles or add your own. Changes are saved in this browser.</p></div><button id="add">+ Add role</button></div>
 <p id="counts" aria-live="polite"></p>
-<details><summary>Résumé vault</summary><p>Save a résumé version and reusable experience notes in this browser.</p>
+<details><summary>Résumé vault</summary><p>Save a résumé version and reusable experience notes.</p>
 <form id="vault"><label>Version name <input name="version" required></label> <label>Experience notes <textarea name="snippet" required></textarea></label> <button>Save version</button></form><ul id="versions"></ul></details>
 <div class="controls"><label>Search <input id="search" type="search" placeholder="Company, role or keyword"></label><label>Stage <select id="stage"><option>All stages</option></select></label><label>View <select id="view"><option>Board</option><option>Table</option><option>Compare</option></select></label><label>Focus <select id="focus"><option>All roles</option><option>UEFN / Verse</option><option>Unity C#</option><option>Other</option></select></label><label><input type="checkbox" id="hide"> Hide expired</label></div><div id="output"></div><p role="status" id="notice"></p>
 <dialog><form><h2>Application details</h2><div id="fields"></div><label>Use saved résumé <select id="reuse"><option value="">Choose a version</option></select></label><p id="error" role="alert"></p><div class="actions"><button type="button" id="cancel">Cancel</button><button>Save role</button></div></form></dialog>
-</main></body></html>
+</section></main></body></html>
